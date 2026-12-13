@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            platform_name: macos
+            arch_name: arm64
+            rust_target: aarch64-apple-darwin
+          - runner: macos-latest
+            platform_name: macos
+            arch_name: amd64
+            rust_target: x86_64-apple-darwin
+          - runner: ubuntu-22.04
+            platform_name: linux
+            arch_name: amd64
+            rust_target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            platform_name: linux
+            arch_name: arm64
+            rust_target: aarch64-unknown-linux-gnu
+          - runner: windows-latest
+            platform_name: windows
+            arch_name: amd64
+            rust_target: x86_64-pc-windows-msvc
+          - runner: windows-latest
+            platform_name: windows
+            arch_name: arm64
+            rust_target: aarch64-pc-windows-msvc
+
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install Linux dependencies
+        if: matrix.platform_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri app
+        run: npm run tauri build -- --target ${{ matrix.rust_target }}
+
+      - name: Prepare release assets with platform and arch in filename
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          BUNDLE_DIR="src-tauri/target/${{ matrix.rust_target }}/release/bundle"
+          OUT_DIR="release-assets"
+          mkdir -p "$OUT_DIR"
+
+          while IFS= read -r -d '' file; do
+            filename=$(basename "$file")
+            ext="${filename##*.}"
+            if [[ "$filename" == *.app.tar.gz ]]; then
+              ext="app.tar.gz"
+            fi
+            cp "$file" "$OUT_DIR/Local-Dev-Services_${VERSION}_${{ matrix.platform_name }}_${{ matrix.arch_name }}.${ext}"
+          done < <(find "$BUNDLE_DIR" -maxdepth 2 -type f \( -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.deb" -o -name "*.rpm" -o -name "*.AppImage" -o -name "*.msi" -o -name "*.exe" \) -print0)
+
+          ls -la "$OUT_DIR"
+
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "Local Dev Services ${{ github.ref_name }}"
+          body: |
+            See the assets below to download and install this version.
+
+            ### Choosing the right build for your machine
+
+            - **amd64 / x64** — For machines with **AMD** or **Intel** processors (Windows, Intel Macs, Linux x86_64).
+            - **arm64** — For **MacBook / Mac with Apple Silicon (M1–M4)**, **Windows on ARM (Snapdragon / MediaTek)**, and **Linux ARM64**.
+          draft: true
+          prerelease: false
+          files: release-assets/*

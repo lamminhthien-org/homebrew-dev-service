@@ -1,0 +1,39 @@
+name: Cleanup Unused Cache
+
+on:
+  schedule:
+    # Run weekly on Sunday at 00:00 UTC
+    - cron: "0 0 * * 0"
+  workflow_dispatch:
+    inputs:
+      max_age_days:
+        description: "Delete caches not accessed within this many days"
+        required: false
+        default: "7"
+        type: string
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete unused GitHub Actions caches
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          MAX_AGE_DAYS: ${{ inputs.max_age_days || '7' }}
+        run: |
+          cutoff_epoch=$(date -d "-${MAX_AGE_DAYS} days" +%s)
+          echo "Deleting caches last accessed before $(date -d "@${cutoff_epoch}" -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          gh cache list --repo "$GH_REPO" --limit 100 --json id,key,lastAccessedAt \
+            | jq -r '.[] | "\(.id)\t\(.lastAccessedAt)\t\(.key)"' \
+            | while IFS=$'\t' read -r id last_accessed key; do
+                last_epoch=$(date -d "$last_accessed" +%s)
+                if [ "$last_epoch" -lt "$cutoff_epoch" ]; then
+                  echo "Deleting cache $id ($key), last accessed $last_accessed"
+                  gh cache delete "$id" --repo "$GH_REPO" || true
+                fi
+              done
