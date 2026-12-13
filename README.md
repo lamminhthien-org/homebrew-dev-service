@@ -1,117 +1,85 @@
-# Homebrew Dev Service Manager
+# Local Dev Services (`local-dev-services`)
 
-A macOS app for finding Homebrew formulae and managing services for the current
-user. It does not manage system-wide, root-owned services.
+A cross-platform desktop application built with **Tauri v2 (Rust + React + TypeScript)** for installing and managing current-user local development services natively across **macOS**, **Linux**, and **Windows** — without requiring Docker Desktop or root/Administrator privileges.
 
-## Build and run
+## Supported Platforms & Per-OS Backends
 
-Requires macOS 13 or later and Xcode with its command-line tools selected.
-There are no third-party package dependencies.
+Each OS has its own dedicated, isolated Rust handler module under [`src-tauri/src/platforms/`](./src-tauri/src/platforms/) sharing a common `PlatformBackend` trait and core safety utilities:
 
-```sh
-swift run HomebrewServiceManager
+| Platform | Rust Module | Package Manager | Service Lifecycle & Login Start | Cerbos Login Service |
+| :--- | :--- | :--- | :--- | :--- |
+| **macOS** | `src-tauri/src/platforms/macos.rs` | Homebrew (`brew`) | `brew services` (`~/Library/LaunchAgents`) | App-owned `launchd` user plist + ownership receipt |
+| **Linux** | `src-tauri/src/platforms/linux.rs` | Linuxbrew (`brew`) | `brew services` (`~/.config/systemd/user`) | App-owned `systemd --user` unit + ownership receipt |
+| **Windows** | `src-tauri/src/platforms/windows.rs` | Scoop (`scoop`) | User-space process supervisor + Windows Scheduled Tasks (`\LocalDevServices\*`) | App-owned Scheduled Task + ownership receipt |
+
+## Project Layout
+
+```text
+local-dev-services/
+├── src/                        # React 19 + TypeScript + Tailwind CSS v4 frontend
+│   ├── api/tauri.ts            # Typed Tauri IPC invocations
+│   ├── types/models.ts         # Shared TypeScript data contracts
+│   ├── components/             # Modular UI panels, service cards, and safety modals
+│   └── test/App.test.tsx       # Vitest + React Testing Library UI suite
+└── src-tauri/                  # Rust backend
+    └── src/
+        ├── commands.rs         # Tauri IPC commands & state management
+        ├── models.rs           # Shared Serde structs/enums
+        ├── core/               # Cross-platform adapters (Temporal, 128 KiB LogReader, Inspector, Validation, Brew helpers)
+        └── platforms/          # Separate OS backend modules
+            ├── macos.rs
+            ├── linux.rs
+            └── windows.rs
 ```
 
-To build a universal app and DMG for Apple Silicon and Intel Macs:
+## Prerequisites
+
+- **Node.js** 20+ and `npm`
+- **Rust** stable toolchain (`cargo`, `rustc`)
+- **Linux only** (for building Tauri WebKitGTK window):
+  ```sh
+  sudo apt-get update
+  sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  ```
+- **Windows**: Microsoft Edge WebView2 (pre-installed on Windows 10/11) and Visual Studio C++ Build Tools.
+
+## Development & Building
+
+Install frontend dependencies:
 
 ```sh
-sh scripts/build-app.sh
+npm install
 ```
 
-To build an architecture-specific DMG:
+Run in development mode (opens the native desktop window with hot-reload):
 
 ```sh
-sh scripts/build-app.sh --arch arm64
-sh scripts/build-app.sh --arch x86_64
+npm run tauri dev
 ```
 
-The script prints the paths to the app and DMG in a new directory under
-`dist/`. Open the DMG and drag the app to Applications. The build requires
-macOS 13 or later. Compatibility on every Mac cannot be guaranteed.
-
-By default the app is not signed with a Developer ID or notarized. Gatekeeper
-may block it on another Mac. For distribution, use an Apple Developer ID
-Application certificate and a preconfigured `notarytool` Keychain profile:
+Build native desktop bundles (`.dmg`/`.app` on macOS, `.deb`/`.AppImage`/`.rpm` on Linux, `.msi`/`.exe` on Windows):
 
 ```sh
-xcrun notarytool store-credentials PROFILE
-sh scripts/build-app.sh \
-  --sign "Developer ID Application: NAME (TEAMID)" \
-  --notarize-profile PROFILE
+npm run tauri build
 ```
 
-The script submits the DMG to Apple and staples its ticket only when the
-profile is explicitly supplied. Code signing and notarization require valid
-Apple credentials and network access. The script retains its build
-intermediates in the generated directory.
+## Running Tests
 
-If Swift reports that the SwiftUI macro plugin is missing while the standalone
-Command Line Tools are selected, use Xcode's toolchain instead:
+Run both frontend and Rust test suites (remarkably, all macOS, Linux, and Windows adapter unit tests run on any host OS using mocked command & process runners):
 
 ```sh
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-swift test
-sh scripts/build-app.sh
+# Frontend Vitest suite & TypeScript build check
+npm run test
+npm run build
+
+# Rust Core + macOS + Linux + Windows backend unit tests
+cd src-tauri && cargo test
 ```
 
-## Use and limitations
+## Safety & Security Model
 
-- Homebrew installation opens the official interactive installer in Terminal.
-  macOS may ask for permission to control Terminal. Complete the installer
-  prompts there, then refresh in the app.
-- **Run** starts without registering at login; **Start** and **Restart**
-  register at login; **Stop** stops and unregisters. **Uninstall** removes the
-  selected Homebrew formula after confirmation; its data and configuration may
-  remain on disk. A running process is not necessarily ready to accept
-  connections.
-- **Enable Login Start** restarts and registers a service. **Disable Login
-  Start** unregisters it; if it was running, Homebrew stops and reruns it
-  without login registration. A failed rerun can leave the service stopped.
-  Controls are unavailable when the required status is unknown.
-- **Logs** shows a refreshable snapshot of up to the last 128 KiB from each
-  log file reported by Homebrew. Paths may be missing or outdated; services
-  can also log elsewhere. Cerbos logs are not included. Logs may contain secrets.
-- The catalog includes PostgreSQL, MySQL, MariaDB, Kafka, Redis, Temporal and MinIO, and
-  formula search can find other Homebrew packages. Not all packages provide a
-  service. MySQL and MariaDB may conflict. Homebrew has deprecated its MinIO
-  formula and may disable it.
-- Temporal's Homebrew CLI can start its local development server and Web UI from
-  the Services view. The app binds them to `127.0.0.1` on ports 7233 and 8233
-  and stops the server when the app exits. This development server is not for
-  production use.
-- Cerbos is a third-party cask, not a Homebrew service. Installing it requires
-  trusting its official tap. The app can create its own user LaunchAgent for
-  Cerbos at login; it requires a policy directory and explicit confirmation.
-  Cerbos may listen on all network interfaces. Other Cerbos processes are not
-  managed.
-- Configuration paths and default ports are hints, not proof of active
-  configuration. Observed listening ports are best effort. Credentials are not
-  discovered or displayed. Service **Details** includes credential guidance.
-
-## Database usernames and passwords
-
-There is no universal username or password for an existing installation:
-authentication depends on how the service was initialized and configured. The
-app does not read or reveal secrets. Check your password manager, deployment
-configuration, or the active service configuration; the paths in **Details**
-are candidates and may not be the files actually in use.
-
-- PostgreSQL: `psql -d postgres -c '\du'` lists roles if the local connection
-  succeeds. The local macOS username is commonly used, but authentication and
-  roles vary. Check the active `pg_hba.conf` for authentication rules.
-- MySQL/MariaDB: `mysql -u root -p -e 'SELECT User, Host FROM mysql.user;'`
-  prompts for a password and lists accounts if that administrator can connect
-  and has sufficient privileges. `root` is not guaranteed to be available or
-  configured with a password.
-- Redis: `redis-cli ACL USERS` lists usernames if the server permits the
-  command. Authentication may be disabled, or passwords and ACLs may be
-  configured. If authentication is required, use `redis-cli --user USER
-  --askpass ACL USERS` to prompt without putting a password in shell history.
-
-PostgreSQL and MySQL/MariaDB generally store password hashes rather than
-recoverable passwords. If a password is lost, use the database's documented
-account recovery or reset procedure. Avoid sharing configuration files or logs:
-they can contain secrets.
-
-Run the tests with `swift test`. They use temporary files and mocked launchd
-operations; they do not install packages or change real services.
+- **Current-user scope only**: Root/SYSTEM services are excluded and never modified; no sudo or UAC elevation is performed by the app.
+- **Exclusive ownership receipts**: App-managed login services (such as Cerbos on `launchd`, `systemd --user`, or Windows `schtasks`) use exclusive file creation and cryptographic UUID tokens so pre-existing user jobs are never overwritten or stopped.
+- **Prefix symlink containment**: Binaries launched directly by the app (Temporal dev server and Cerbos) are canonicalized and verified to reside inside the active package manager prefix.
+- **Secret protection**: Candidate configuration paths (`postgresql.conf`, `my.cnf`/`my.ini`, `redis.conf`, `server.properties`) are checked for existence without reading file contents, and failed package manager stderr is withheld from UI banners.
+- **Bounded log snapshots**: Service log views read at most the trailing **128 KiB** of verified regular files.
